@@ -65,6 +65,8 @@ def inspect_android_project(path: str) -> dict:
 
             settings_files: list[str] = []
             seen_names: set[str] = set()
+            file_paths: set[str] = set()
+            directory_paths: set[str] = set()
             unpacked_bytes = 0
             compressed_bytes = 0
 
@@ -79,8 +81,15 @@ def inspect_android_project(path: str) -> dict:
                 seen_names.add(normalized)
 
                 mode = (entry.external_attr >> 16) & 0xFFFF
-                if (mode & 0o170000) == 0o120000:
+                file_type = mode & 0o170000
+                if file_type not in (0, 0o040000, 0o100000):
+                    raise HTTPException(status_code=400, detail="ZIP contains an unsupported special file")
+                if file_type == 0o120000:
                     raise HTTPException(status_code=400, detail="ZIP contains a symbolic link")
+                if entry.is_dir():
+                    directory_paths.add(normalized)
+                else:
+                    file_paths.add(normalized)
                 if entry.flag_bits & 0x1:
                     raise HTTPException(status_code=400, detail="Encrypted ZIP entries are not supported")
                 if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -95,6 +104,15 @@ def inspect_android_project(path: str) -> dict:
                 base = PurePosixPath(name).name
                 if base in ("settings.gradle", "settings.gradle.kts"):
                     settings_files.append(name)
+
+            # Reject file/directory prefix conflicts before any future extraction.
+            for file_path in file_paths:
+                parts = file_path.split("/")
+                for index in range(1, len(parts)):
+                    if "/".join(parts[:index]) in file_paths:
+                        raise HTTPException(status_code=400, detail="ZIP contains a file/directory path conflict")
+                if file_path in directory_paths:
+                    raise HTTPException(status_code=400, detail="ZIP path is both a file and a directory")
 
             if unpacked_bytes / max(compressed_bytes, 1) > MAX_COMPRESSION_RATIO:
                 raise HTTPException(status_code=413, detail="ZIP compression ratio exceeds the safety limit")
