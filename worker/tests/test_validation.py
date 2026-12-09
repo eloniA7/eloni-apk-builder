@@ -52,6 +52,26 @@ class ArchiveInspectionTests(unittest.TestCase):
             inspect_android_project(path)
         self.assertEqual(caught.exception.status_code, 400)
 
+    def test_rejects_file_directory_conflict(self):
+        path = self.make_zip([
+            ("settings.gradle", "rootProject.name='Demo'"),
+            ("app", "this is a file"),
+            ("app/src/main/AndroidManifest.xml", "<manifest />"),
+        ])
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 400)
+
+    def test_rejects_duplicate_normalized_paths(self):
+        path = self.make_zip([
+            ("settings.gradle", "rootProject.name='Demo'"),
+            ("app/", ""),
+            ("app", "file"),
+        ])
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
