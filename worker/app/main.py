@@ -64,6 +64,8 @@ def inspect_android_project(path: str) -> dict:
                 raise HTTPException(status_code=413, detail="ZIP contains too many entries")
 
             settings_files: list[str] = []
+            build_files: list[str] = []
+            manifests: list[str] = []
             seen_names: set[str] = set()
             file_paths: set[str] = set()
             directory_paths: set[str] = set()
@@ -104,6 +106,10 @@ def inspect_android_project(path: str) -> dict:
                 base = PurePosixPath(name).name
                 if base in ("settings.gradle", "settings.gradle.kts"):
                     settings_files.append(name)
+                if base in ("build.gradle", "build.gradle.kts"):
+                    build_files.append(name)
+                if base == "AndroidManifest.xml" and "/src/main/" in f"/{name}":
+                    manifests.append(name)
 
             # Reject file/directory prefix conflicts before any future extraction.
             for file_path in file_paths:
@@ -122,12 +128,26 @@ def inspect_android_project(path: str) -> dict:
                     status_code=422,
                     detail="No settings.gradle or settings.gradle.kts found; upload an Android Gradle project ZIP",
                 )
+            if not build_files:
+                raise HTTPException(status_code=422, detail="No build.gradle or build.gradle.kts file was found")
+            if not manifests:
+                raise HTTPException(
+                    status_code=422,
+                    detail="No AndroidManifest.xml under a src/main directory was found",
+                )
 
+            settings_root = str(PurePosixPath(settings_files[0]).parent)
+            if settings_root == ".":
+                settings_root = ""
             return {
                 "valid_gradle_container": True,
+                "android_project_candidate": True,
+                "project_root": settings_root,
                 "entry_count": len(entries),
                 "unpacked_bytes": unpacked_bytes,
                 "settings_files": settings_files[:10],
+                "build_files": build_files[:20],
+                "manifest_files": manifests[:20],
             }
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid ZIP archive")
