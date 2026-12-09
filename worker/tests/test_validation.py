@@ -31,14 +31,26 @@ class ArchiveInspectionTests(unittest.TestCase):
     def test_recognizes_gradle_project(self):
         path = self.make_zip([
             ("settings.gradle", "rootProject.name='Demo'"),
+            ("build.gradle", "plugins {}"),
             ("app/build.gradle", "plugins {}"),
+            ("app/src/main/AndroidManifest.xml", "<manifest />"),
         ])
         result = inspect_android_project(path)
         self.assertTrue(result["valid_gradle_container"])
-        self.assertEqual(result["entry_count"], 2)
+        self.assertEqual(result["entry_count"], 4)
+        self.assertTrue(result["android_project_candidate"])
 
     def test_rejects_archive_without_gradle_settings(self):
         path = self.make_zip([("README.txt", "not an Android project")])
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 422)
+
+    def test_rejects_gradle_archive_without_android_manifest(self):
+        path = self.make_zip([
+            ("settings.gradle", "rootProject.name='Demo'"),
+            ("app/build.gradle", "plugins {}"),
+        ])
         with self.assertRaises(HTTPException) as caught:
             inspect_android_project(path)
         self.assertEqual(caught.exception.status_code, 422)
