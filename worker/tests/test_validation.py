@@ -1,0 +1,57 @@
+import os
+import tempfile
+import unittest
+import zipfile
+
+from app.main import inspect_android_project, safe_zip_name
+from fastapi import HTTPException
+
+
+class ZipPathTests(unittest.TestCase):
+    def test_accepts_normal_relative_paths(self):
+        self.assertTrue(safe_zip_name("app/src/main/AndroidManifest.xml"))
+        self.assertTrue(safe_zip_name("app/"))
+
+    def test_rejects_traversal_and_absolute_paths(self):
+        for name in ("../secret", "app/../../secret", "/etc/passwd", "C:/Windows/file", "app\\file"):
+            with self.subTest(name=name):
+                self.assertFalse(safe_zip_name(name))
+
+
+class ArchiveInspectionTests(unittest.TestCase):
+    def make_zip(self, entries):
+        handle, path = tempfile.mkstemp(suffix=".zip")
+        os.close(handle)
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as archive:
+            for name, data in entries:
+                archive.writestr(name, data)
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        return path
+
+    def test_recognizes_gradle_project(self):
+        path = self.make_zip([
+            ("settings.gradle", "rootProject.name='Demo'"),
+            ("app/build.gradle", "plugins {}"),
+        ])
+        result = inspect_android_project(path)
+        self.assertTrue(result["valid_gradle_container"])
+        self.assertEqual(result["entry_count"], 2)
+
+    def test_rejects_archive_without_gradle_settings(self):
+        path = self.make_zip([("README.txt", "not an Android project")])
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 422)
+
+    def test_rejects_traversal_entry(self):
+        path = self.make_zip([
+            ("settings.gradle", "rootProject.name='Demo'"),
+            ("../escape.txt", "unsafe"),
+        ])
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
