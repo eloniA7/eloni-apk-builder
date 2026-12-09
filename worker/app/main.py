@@ -21,7 +21,7 @@ API_TOKEN = os.getenv("ELONI_WORKER_TOKEN", "")
 def require_token(token: str | None) -> None:
     if not API_TOKEN:
         raise HTTPException(status_code=503, detail="Worker authentication is not configured")
-    if not isinstance(token, str) or not hmac.compare_digest(token, API_TOKEN):
+    if not isinstance(token, str) or not hmac.compare_digest(token.encode("utf-8"), API_TOKEN.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid worker token")
 
 
