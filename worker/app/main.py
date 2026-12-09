@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import os
 import tempfile
 import zipfile
@@ -20,7 +21,7 @@ API_TOKEN = os.getenv("ELONI_WORKER_TOKEN", "")
 def require_token(token: str | None) -> None:
     if not API_TOKEN:
         raise HTTPException(status_code=503, detail="Worker authentication is not configured")
-    if token != API_TOKEN:
+    if not isinstance(token, str) or not hmac.compare_digest(token, API_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid worker token")
 
 
