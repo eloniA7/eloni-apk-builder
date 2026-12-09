@@ -3,8 +3,10 @@ import tempfile
 import unittest
 import zipfile
 
-from app.main import inspect_android_project, safe_zip_name
+from app import main
+from app.main import inspect_android_project, require_token, safe_zip_name
 from fastapi import HTTPException
+from unittest.mock import patch
 
 
 class ZipPathTests(unittest.TestCase):
@@ -101,3 +103,21 @@ class ArchiveInspectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkerAuthenticationTests(unittest.TestCase):
+    def test_authentication_fails_closed_when_secret_is_missing(self):
+        with patch.object(main, "API_TOKEN", ""):
+            with self.assertRaises(HTTPException) as caught:
+                require_token("anything")
+        self.assertEqual(caught.exception.status_code, 503)
+
+    def test_rejects_incorrect_worker_token(self):
+        with patch.object(main, "API_TOKEN", "correct-secret"):
+            with self.assertRaises(HTTPException) as caught:
+                require_token("incorrect-secret")
+        self.assertEqual(caught.exception.status_code, 401)
+
+    def test_accepts_correct_worker_token(self):
+        with patch.object(main, "API_TOKEN", "correct-secret"):
+            self.assertIsNone(require_token("correct-secret"))
