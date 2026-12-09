@@ -72,6 +72,20 @@ class ArchiveInspectionTests(unittest.TestCase):
             inspect_android_project(path)
         self.assertEqual(caught.exception.status_code, 400)
 
+    def test_rejects_special_file_entries(self):
+        handle, path = tempfile.mkstemp(suffix=".zip")
+        os.close(handle)
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("settings.gradle", "rootProject.name='Demo'")
+            special = zipfile.ZipInfo("app/device-node")
+            special.create_system = 3
+            special.external_attr = (0o020600 << 16)
+            archive.writestr(special, "not allowed")
+        with self.assertRaises(HTTPException) as caught:
+            inspect_android_project(path)
+        self.assertEqual(caught.exception.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
