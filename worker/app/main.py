@@ -4,14 +4,16 @@ import os
 import tempfile
 import zipfile
 from pathlib import PurePosixPath
-from typing import BinaryIO
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="ELONI APK BUILDER Worker", version="0.1.0")
+app = FastAPI(title="ELONI APK BUILDER Worker", version="0.2.0")
 
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(1024 * 1024 * 1024)))
+MAX_ARCHIVE_ENTRIES = int(os.getenv("MAX_ARCHIVE_ENTRIES", "100000"))
+MAX_UNPACKED_BYTES = int(os.getenv("MAX_UNPACKED_BYTES", str(4 * 1024 * 1024 * 1024)))
+MAX_COMPRESSION_RATIO = float(os.getenv("MAX_COMPRESSION_RATIO", "200"))
 API_TOKEN = os.getenv("ELONI_WORKER_TOKEN", "")
 
 
@@ -25,8 +27,10 @@ def require_token(token: str | None) -> None:
 def safe_zip_name(name: str) -> bool:
     if not name or "\x00" in name or "\\" in name:
         return False
-    path = PurePosixPath(name)
-    return not path.is_absolute() and all(part not in ("", ".", "..") for part in path.parts)
+    if name.startswith("/") or (len(name) >= 2 and name[1] == ":"):
+        return False
+    parts = name.rstrip("/").split("/")
+    return all(part not in ("", ".", "..") for part in parts)
 
 
 async def save_limited(upload: UploadFile) -> tuple[str, int]:
@@ -56,18 +60,44 @@ def inspect_android_project(path: str) -> dict:
             entries = archive.infolist()
             if not entries:
                 raise HTTPException(status_code=400, detail="ZIP contains no files")
+            if len(entries) > MAX_ARCHIVE_ENTRIES:
+                raise HTTPException(status_code=413, detail="ZIP contains too many entries")
 
             settings_files: list[str] = []
+            seen_names: set[str] = set()
+            unpacked_bytes = 0
+            compressed_bytes = 0
+
             for entry in entries:
-                if not safe_zip_name(entry.filename.rstrip("/")):
+                name = entry.filename
+                if not safe_zip_name(name):
                     raise HTTPException(status_code=400, detail="ZIP contains an unsafe file path")
-                # Reject Unix symbolic links; they can escape an extraction directory.
+
+                normalized = name.rstrip("/")
+                if normalized in seen_names:
+                    raise HTTPException(status_code=400, detail="ZIP contains duplicate file paths")
+                seen_names.add(normalized)
+
                 mode = (entry.external_attr >> 16) & 0xFFFF
                 if (mode & 0o170000) == 0o120000:
                     raise HTTPException(status_code=400, detail="ZIP contains a symbolic link")
-                base = PurePosixPath(entry.filename).name
+                if entry.flag_bits & 0x1:
+                    raise HTTPException(status_code=400, detail="Encrypted ZIP entries are not supported")
+                if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise HTTPException(status_code=415, detail="ZIP uses an unsupported compression method")
+
+                if not entry.is_dir():
+                    unpacked_bytes += entry.file_size
+                    compressed_bytes += max(entry.compress_size, 1)
+                if unpacked_bytes > MAX_UNPACKED_BYTES:
+                    raise HTTPException(status_code=413, detail="ZIP expands beyond the configured safety limit")
+
+                base = PurePosixPath(name).name
                 if base in ("settings.gradle", "settings.gradle.kts"):
-                    settings_files.append(entry.filename)
+                    settings_files.append(name)
+
+            if unpacked_bytes / max(compressed_bytes, 1) > MAX_COMPRESSION_RATIO:
+                raise HTTPException(status_code=413, detail="ZIP compression ratio exceeds the safety limit")
 
             if not settings_files:
                 raise HTTPException(
@@ -78,6 +108,7 @@ def inspect_android_project(path: str) -> dict:
             return {
                 "valid_gradle_container": True,
                 "entry_count": len(entries),
+                "unpacked_bytes": unpacked_bytes,
                 "settings_files": settings_files[:10],
             }
     except zipfile.BadZipFile:
@@ -86,7 +117,7 @@ def inspect_android_project(path: str) -> dict:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "eloni-apk-builder-worker", "version": "0.1.0"}
+    return {"status": "ok", "service": "eloni-apk-builder-worker", "version": "0.2.0"}
 
 
 @app.post("/v1/validate")
