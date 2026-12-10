@@ -173,7 +173,9 @@ jobs:
           ./gradlew --no-daemon --stacktrace assembleDebug
           mkdir -p /tmp/eloni-apk-output
           cp app/build/outputs/apk/debug/app-debug.apk /tmp/eloni-apk-output/eloni-website-debug.apk
-          apksigner verify --verbose /tmp/eloni-apk-output/eloni-website-debug.apk
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose /tmp/eloni-apk-output/eloni-website-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
