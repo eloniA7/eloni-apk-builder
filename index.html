@@ -22,7 +22,7 @@
 <label class="upload" for="projectZip"><div class="upicon">⇧</div><strong>ZIP ـەکەت لێرە دابنێ یان کلیک بکە</strong><small>فایلی .zip — سنووری ڕاستەقینە بە سێرڤەرەکەوە بەستراوە</small><input id="projectZip" type="file" accept=".zip,application/zip"></label><div id="filename" class="filename"></div>
 <div class="fields"><div class="field"><label for="appName">ناوی ئەپ</label><input id="appName" placeholder="My Android App"></div><div class="field"><label for="version">وەشانی ئەپ</label><input id="version" value="1.0.0"></div><div class="field wide"><label for="packageId">Package ID</label><input id="packageId" value="com.example.myapp" dir="ltr"></div><div class="field"><label for="buildType">جۆری Build</label><select id="buildType"><option value="debug">Debug APK</option><option value="release">Release APK</option></select></div><div class="field"><label for="abi">Architecture</label><select id="abi"><option>Universal</option><option>arm64-v8a</option><option>armeabi-v7a</option><option>x86_64</option></select></div></div>
 <button class="btn" id="buildBtn" type="button">پشکنینی پڕۆژە</button><div class="toast" id="toast" role="status"></div>
-<div class="note"><span>ⓘ</span><span>ئەم وەشانە ڕووکاری سەرەتاییە. بەشی پشکنین و دروستکردنی APK پێویستی بە سێرڤەری Build ـی پارێزراو هەیە و هێشتا پەیوەست نەکراوە.</span></div>
+<div class="note"><span>ⓘ</span><span>بەشی Build ـی خۆکار لە ماڵپەڕەکە هێشتا پەیوەست نییە. بەڵام ڕێگایەکی دەستی بۆ Build لە GitHub Actions زیاد کراوە؛ وردەکاری لە ڕێنمایی Build ـدا ببینە.</span></div>
 </div>
 <aside class="card"><h2>چۆن کار دەکات؟</h2><p class="sub">هەنگاوەکانی ئامادەکردنی ئەپەکەت</p><div class="steps">
 <div class="step"><div class="num">١</div><div><b>بارکردنی پڕۆژە</b><small>ZIP ـی Android Gradle هەڵبژێرە.</small></div></div>
@@ -31,10 +31,10 @@
 <div class="step"><div class="num">٤</div><div><b>داگرتنی APK</b><small>کاتێک Build Runner چالاک بوو، فایلەکەت وەردەگریت.</small></div></div></div><div class="divider"></div><h2>تێبینی گرنگ</h2><p class="sub" style="margin:8px 0 0">ZIP ـی وێبسایت یان فایلێکی ئاسایی بە تەنها نابێتە APK. دەبێت پڕۆژەکەی Android Gradle بێت و کلیلەکانی واژۆکردنی Release بە شێوەیەکی پارێزراو بەکاربهێنرێن.</p></aside>
 </section>
 <section class="features"><div class="feature"><i>⬆</i><b>بارکردنی پڕۆژە</b><small>ئامادە بۆ پەیوەستکردنی Upload API.</small></div><div class="feature"><i>⚙</i><b>ڕێکخستنی APK</b><small>ناو، وەشان، Package ID و Architecture.</small></div><div class="feature"><i>⬇</i><b>دەرکردنی APK</b><small>چالاک دەبێت دوای دامەزراندنی Build Runner.</small></div></section>
-<footer class="foot">ELONI APK BUILDER · Mobile-first Android build workspace<br>ئەمە ڕووکاری سەرەتاییە؛ هێشتا هیچ APK ـێک دروست ناکات.</footer>
+<footer class="foot">ELONI APK BUILDER · Mobile-first Android build workspace<br>Build ـی دەستی لە GitHub Actions بەردەستە؛ دوگمەی ناو وێبسایت هێشتا API ـی Build بەکارناهێنێت.<a href="https://github.com/eloniA7/eloni-apk-builder/blob/main/docs/MANUAL-APK-BUILD.md" style="color:#e8bd68">ڕێنمایی دروستکردنی APK لە GitHub Actions</a></footer>
 </main>
 <script>
 const fileInput=document.getElementById('projectZip'), nameBox=document.getElementById('filename'), toast=document.getElementById('toast'), btn=document.getElementById('buildBtn');
 fileInput.addEventListener('change',()=>{const f=fileInput.files&&fileInput.files[0];nameBox.textContent=f?'✓ '+f.name+' ('+(f.size/1024/1024).toFixed(2)+' MB)':'';toast.style.display='none';});
-btn.addEventListener('click',()=>{const f=fileInput.files&&fileInput.files[0];toast.style.display='block';toast.textContent=!f?'سەرەتا فایلێکی ZIP هەڵبژێرە.':'فایلەکەت هەڵبژێردراوە، بەڵام سێرڤەری پشکنین و Build هێشتا پەیوەست نییە. هیچ APK ـێک دروست نەکراوە.';});
+btn.addEventListener('click',()=>{const f=fileInput.files&&fileInput.files[0];toast.style.display='block';toast.textContent=!f?'سەرەتا فایلێکی ZIP هەڵبژێرە.':'فایلەکەت هەڵبژێردراوە، بەڵام ئەم دوگمەیە هێشتا بە API ـی Build پەیوەست نییە. بۆ ئێستا دەتوانیت بە ڕێگای GitHub Actions ـەوە Build بکەیت.';});
 </script></body></html>
