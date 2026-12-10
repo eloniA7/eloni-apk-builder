@@ -1,0 +1,184 @@
+name: Build Website ZIP to Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_zip_url:
+        description: "Direct HTTPS download URL for your website ZIP (must contain index.html)"
+        required: true
+        type: string
+      app_name:
+        description: "Name shown under the Android app icon"
+        required: true
+        default: "ELONI App"
+        type: string
+      package_id:
+        description: "Android package ID"
+        required: true
+        default: "com.eloni.generated"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-apk-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Download website ZIP
+        env:
+          SOURCE_ZIP_URL: ${{ inputs.source_zip_url }}
+        run: |
+          python - <<'PY'
+          import os, urllib.parse
+          u = urllib.parse.urlparse(os.environ["SOURCE_ZIP_URL"])
+          if u.scheme != "https" or not u.hostname:
+              raise SystemExit("Only HTTPS source ZIP URLs are accepted")
+          PY
+          curl --fail --location --silent --show-error --max-time 180 --max-filesize 524288000 --output /tmp/site.zip "$SOURCE_ZIP_URL"
+          test -s /tmp/site.zip
+
+      - name: Safely extract website and generate Android WebView project
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          PACKAGE_ID: ${{ inputs.package_id }}
+        run: |
+          python - <<'PY'
+          import os, re, zipfile, pathlib, shutil, html, stat
+          src = "/tmp/site.zip"
+          root = pathlib.Path("/tmp/eloni-webview")
+          webroot = root / "app/src/main/assets/www"
+          package = os.environ["PACKAGE_ID"].strip()
+          app_name = os.environ["APP_NAME"].strip()
+          if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){1,}", package):
+              raise SystemExit("Invalid package ID")
+          if not app_name or len(app_name) > 40 or any(ord(c) < 32 for c in app_name):
+              raise SystemExit("App name must be 1-40 printable characters")
+          root.mkdir(parents=True, exist_ok=True)
+          webroot.mkdir(parents=True, exist_ok=True)
+          total = 0
+          count = 0
+          with zipfile.ZipFile(src) as z:
+              infos = z.infolist()
+              if not infos or len(infos) > 50000:
+                  raise SystemExit("ZIP is empty or contains too many entries")
+              names = set()
+              for info in infos:
+                  name = info.filename
+                  p = pathlib.PurePosixPath(name)
+                  mode = (info.external_attr >> 16) & 0o170000
+                  if p.is_absolute() or ".." in p.parts or "\\" in name or (len(name) > 1 and name[1] == ":"):
+                      raise SystemExit("Unsafe ZIP path")
+                  if mode == 0o120000 or mode not in (0, 0o040000, 0o100000):
+                      raise SystemExit("ZIP contains unsupported special files")
+                  key = str(p)
+                  if key in names:
+                      raise SystemExit("ZIP contains duplicate paths")
+                  names.add(key)
+                  total += info.file_size
+                  count += 1
+                  if total > 1024 * 1024 * 1024:
+                      raise SystemExit("Expanded website exceeds 1 GiB")
+                  if info.flag_bits & 1:
+                      raise SystemExit("Encrypted ZIP entries are not supported")
+              z.extractall("/tmp/site-extracted")
+          extracted = pathlib.Path("/tmp/site-extracted")
+          candidates = list(extracted.rglob("index.html"))
+          if not candidates:
+              raise SystemExit("No index.html found in website ZIP")
+          # Prefer an index at the shallowest directory level.
+          index = min(candidates, key=lambda p: len(p.relative_to(extracted).parts))
+          source_root = index.parent
+          shutil.copytree(source_root, webroot, dirs_exist_ok=True)
+          if not (webroot / "index.html").is_file():
+              raise SystemExit("Website root index.html could not be prepared")
+          package_path = package.replace(".", "/")
+          app_dir = root / "app"
+          java_dir = app_dir / "src/main/java" / package_path
+          java_dir.mkdir(parents=True, exist_ok=True)
+          (root / "settings.gradle.kts").write_text('pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = "EloniWebsiteApp"\ninclude(":app")\n')
+          (root / "build.gradle.kts").write_text('plugins { id("com.android.application") version "8.7.3" apply false }\n')
+          (root / "gradle.properties").write_text('org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\n')
+          (app_dir / "build.gradle.kts").write_text(f'''plugins {{ id("com.android.application") }}\nandroid {{\n    namespace = "{package}"\n    compileSdk = 35\n    defaultConfig {{ applicationId = "{package}"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }}\n}}\n''')
+          manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application android:allowBackup="false" android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+              </activity>
+            </application>
+          </manifest>'''
+          (app_dir / "src/main/AndroidManifest.xml").write_text(manifest)
+          values = app_dir / "src/main/res/values"
+          values.mkdir(parents=True, exist_ok=True)
+          (values / "strings.xml").write_text('<resources><string name="app_name">' + html.escape(app_name) + '</string></resources>')
+          (java_dir / "MainActivity.kt").write_text(f'''package {package}
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+
+          class MainActivity : Activity() {{
+              override fun onCreate(savedInstanceState: Bundle?) {{
+                  super.onCreate(savedInstanceState)
+                  val web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.allowFileAccess = true
+                  web.settings.allowContentAccess = false
+                  web.settings.allowFileAccessFromFileURLs = false
+                  web.settings.allowUniversalAccessFromFileURLs = false
+                  web.webViewClient = WebViewClient()
+                  web.webChromeClient = WebChromeClient()
+                  setContentView(web)
+                  web.loadUrl("file:///android_asset/www/index.html")
+              }}
+              @Deprecated("Deprecated in Android")
+              override fun onBackPressed() {{
+                  val web = (window.decorView.findViewById(android.R.id.content) as? android.view.ViewGroup)?.getChildAt(0) as? WebView
+                  if (web?.canGoBack() == true) web.goBack() else super.onBackPressed()
+              }}
+          }}
+          ''')
+          print("Website root:", source_root)
+          print("Prepared files:", count, "Expanded bytes:", total)
+          PY
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Generate Gradle wrapper and build APK
+        working-directory: /tmp/eloni-webview
+        run: |
+          gradle wrapper --gradle-version 8.9
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
+          mkdir -p /tmp/eloni-apk-output
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/eloni-apk-output/eloni-website-debug.apk
+          apksigner verify --verbose /tmp/eloni-apk-output/eloni-website-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eloni-website-debug-apk
+          path: /tmp/eloni-apk-output/*.apk
+          if-no-files-found: error
+          retention-days: 3
