@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - name: Download website ZIP
         env:
@@ -49,20 +49,20 @@ jobs:
           PACKAGE_ID: ${{ inputs.package_id }}
         run: |
           python - <<'PY'
-          import os, re, zipfile, pathlib, shutil, html, stat
+          import os, re, zipfile, pathlib, html, shutil
           src = "/tmp/site.zip"
           root = pathlib.Path("/tmp/eloni-webview")
+          source = pathlib.Path("/tmp/site-source")
           webroot = root / "app/src/main/assets/www"
           package = os.environ["PACKAGE_ID"].strip()
           app_name = os.environ["APP_NAME"].strip()
-          if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){1,}", package):
+          if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){1,}", package):
               raise SystemExit("Invalid package ID")
           if not app_name or len(app_name) > 40 or any(ord(c) < 32 for c in app_name):
               raise SystemExit("App name must be 1-40 printable characters")
           root.mkdir(parents=True, exist_ok=True)
           webroot.mkdir(parents=True, exist_ok=True)
           total = 0
-          count = 0
           with zipfile.ZipFile(src) as z:
               infos = z.infolist()
               if not infos or len(infos) > 50000:
@@ -72,7 +72,7 @@ jobs:
                   name = info.filename
                   p = pathlib.PurePosixPath(name)
                   mode = (info.external_attr >> 16) & 0o170000
-                  if p.is_absolute() or ".." in p.parts or "\\" in name or (len(name) > 1 and name[1] == ":"):
+                  if p.is_absolute() or ".." in p.parts or "\\\\" in name or (len(name) > 1 and name[1] == ":"):
                       raise SystemExit("Unsafe ZIP path")
                   if mode == 0o120000 or mode not in (0, 0o040000, 0o100000):
                       raise SystemExit("ZIP contains unsupported special files")
@@ -81,7 +81,6 @@ jobs:
                       raise SystemExit("ZIP contains duplicate paths")
                   names.add(key)
                   total += info.file_size
-                  count += 1
                   if total > 1024 * 1024 * 1024:
                       raise SystemExit("Expanded website exceeds 1 GiB")
                   if info.flag_bits & 1:
@@ -91,20 +90,24 @@ jobs:
           candidates = list(extracted.rglob("index.html"))
           if not candidates:
               raise SystemExit("No index.html found in website ZIP")
-          # Prefer an index at the shallowest directory level.
           index = min(candidates, key=lambda p: len(p.relative_to(extracted).parts))
-          source_root = index.parent
-          shutil.copytree(source_root, webroot, dirs_exist_ok=True)
-          if not (webroot / "index.html").is_file():
+          shutil.copytree(index.parent, source, dirs_exist_ok=True)
+          if not (source / "index.html").is_file():
               raise SystemExit("Website root index.html could not be prepared")
           package_path = package.replace(".", "/")
           app_dir = root / "app"
           java_dir = app_dir / "src/main/java" / package_path
           java_dir.mkdir(parents=True, exist_ok=True)
-          (root / "settings.gradle.kts").write_text('pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\nrootProject.name = "EloniWebsiteApp"\ninclude(":app")\n')
-          (root / "build.gradle.kts").write_text('plugins { id("com.android.application") version "8.7.3" apply false }\n')
-          (root / "gradle.properties").write_text('org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\n')
-          (app_dir / "build.gradle.kts").write_text(f'''plugins {{ id("com.android.application") }}\nandroid {{\n    namespace = "{package}"\n    compileSdk = 35\n    defaultConfig {{ applicationId = "{package}"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }}\n}}\n''')
+          (root / "settings.gradle.kts").write_text('pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }\\ndependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }\\nrootProject.name = "EloniWebsiteApp"\\ninclude(":app")\\n')
+          (root / "build.gradle.kts").write_text('plugins { id("com.android.application") version "8.7.3" apply false }\\n')
+          (root / "gradle.properties").write_text('org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\\nandroid.useAndroidX=true\\n')
+          (app_dir / "build.gradle.kts").write_text(f'''plugins {{ id("com.android.application") }}
+          android {{
+              namespace = "{package}"
+              compileSdk = 35
+              defaultConfig {{ applicationId = "{package}"; minSdk = 23; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }}
+          }}
+          ''')
           manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET" />
             <application android:allowBackup="false" android:label="@string/app_name" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
@@ -147,9 +150,43 @@ jobs:
               }}
           }}
           ''')
-          print("Website root:", source_root)
-          print("Prepared files:", count, "Expanded bytes:", total)
+          print("Website source:", source)
+          print("ZIP entries:", len(infos), "Expanded bytes:", total)
           PY
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build React, Vite, or other Bun-compatible website
+        shell: bash
+        run: |
+          if [ -f /tmp/site-source/package.json ]; then
+            node -e 'const p=require("/tmp/site-source/package.json"); if(!p.scripts?.build) process.exit(2)' || {
+              echo "package.json exists but has no build script; refusing to package source files as a finished app."
+              exit 1
+            }
+            cd /tmp/site-source
+            bun install --ignore-scripts
+            bun run build -- --base=./
+            if [ -d dist ]; then
+              OUTPUT_DIR=dist
+            elif [ -d build ]; then
+              OUTPUT_DIR=build
+            else
+              echo "Build completed but neither dist/ nor build/ exists."
+              exit 1
+            fi
+            cp -a "$OUTPUT_DIR/." /tmp/eloni-webview/app/src/main/assets/www/
+          else
+            echo "No package.json found; using the extracted static website."
+            cp -a /tmp/site-source/. /tmp/eloni-webview/app/src/main/assets/www/
+          fi
+          test -s /tmp/eloni-webview/app/src/main/assets/www/index.html
 
       - name: Set up Java
         uses: actions/setup-java@v4
