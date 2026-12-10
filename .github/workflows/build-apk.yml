@@ -1,0 +1,110 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_zip_url:
+        description: "HTTPS URL to a ZIP of an Android Gradle project"
+        required: true
+        type: string
+      build_type:
+        description: "APK build type"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-build-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout builder tools only
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Download project ZIP
+        env:
+          SOURCE_ZIP_URL: ${{ inputs.source_zip_url }}
+        run: |
+          python - <<'PY'
+          import os, urllib.parse
+          u = urllib.parse.urlparse(os.environ["SOURCE_ZIP_URL"])
+          if u.scheme != "https" or not u.hostname:
+              raise SystemExit("Only valid HTTPS ZIP URLs are accepted")
+          PY
+          curl --fail --location --silent --show-error --max-time 180 --output /tmp/project.zip "$SOURCE_ZIP_URL"
+          test -s /tmp/project.zip
+
+      - name: Safely extract project
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import PurePosixPath
+          src="/tmp/project.zip"
+          dest="/tmp/android-project"
+          with zipfile.ZipFile(src) as z:
+              infos=z.infolist()
+              if len(infos)>100000: raise SystemExit("Too many ZIP entries")
+              total=0
+              for i in infos:
+                  n=i.filename
+                  p=PurePosixPath(n)
+                  mode=(i.external_attr >> 16) & 0o170000
+                  if p.is_absolute() or ".." in p.parts or "\\" in n or (len(n)>1 and n[1]==":"):
+                      raise SystemExit("Unsafe ZIP path")
+                  if mode == 0o120000 or mode not in (0,0o040000,0o100000):
+                      raise SystemExit("Unsupported special file in ZIP")
+                  total += i.file_size
+                  if total > 4*1024*1024*1024: raise SystemExit("Expanded ZIP exceeds 4 GiB")
+              z.extractall(dest)
+          PY
+          find /tmp/android-project -name settings.gradle -o -name settings.gradle.kts | grep -q .
+          find /tmp/android-project -path '*/src/main/AndroidManifest.xml' | grep -q .
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          ROOT="$(dirname "$(find /tmp/android-project -name settings.gradle -o -name settings.gradle.kts | head -n 1)")"
+          cd "$ROOT"
+          if [ ! -f ./gradlew ]; then
+            echo "Gradle wrapper (gradlew) is required."
+            exit 1
+          fi
+          chmod +x ./gradlew
+          if [ "$BUILD_TYPE" = "release" ]; then
+            ./gradlew --no-daemon --stacktrace assembleRelease
+          else
+            ./gradlew --no-daemon --stacktrace assembleDebug
+          fi
+          mkdir -p /tmp/eloni-apk-output
+          find . -type f -path '*/build/outputs/apk/*/*.apk' -exec cp {} /tmp/eloni-apk-output/ \;
+          test -n "$(find /tmp/eloni-apk-output -type f -name '*.apk' -print -quit)"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eloni-apk-${{ inputs.build_type }}
+          path: /tmp/eloni-apk-output/*.apk
+          if-no-files-found: error
+          retention-days: 3
